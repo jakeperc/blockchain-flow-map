@@ -223,7 +223,7 @@ const TERMS = {
   // buffer); the sample is attached to a snapshot only for the live windows.
   'lib/atlas/live-client.ts': [
     'eth_getLogs', 'api.coingecko.com', 'api.exchange.coinbase.com', 'api.kraken.com', "'Not connected'", "'LIVE'", "'Backfilling'", "'Partial'", "'Delayed'", "'Reconnecting'", "'Connecting'", "'Misconfigured'", "from './known-entities'",
-    'topics:[ERC20_TRANSFER_TOPIC,topics,null]', 'topics:[ERC20_TRANSFER_TOPIC,null,topics]', 'watchedAddresses(chain).map(', 'for(const r of f.buffer)yield r.tx??r;', 'if(sampleRecs.length&&!long)',
+    'topics:[ERC20_TRANSFER_TOPIC,topics,null]', 'topics:[ERC20_TRANSFER_TOPIC,null,topics]', 'watchedAddresses(chain).map(', 'for(const r of f.buffer)yield r.tx??r;', 'if(sampledMs>0&&!long)',
   ],
   // Both ends of a transfer are looked up in the whole registry (every ADDRESSES row, dormant or not); a first-party row is
   // dated by the earlier of its explorer read and its entity review; derived evidence has one fixed score.
