@@ -86,11 +86,20 @@ export interface LiveSource {
  * shown as evidence rather than assumed. */
 const COINGECKO='https://api.coingecko.com/api/v3';
 const COINGECKO_IDS:Record<Asset,string>={USDT:'tether',USDC:'usd-coin'};
-const COINBASE_PRODUCT:Record<Asset,string>={USDT:'USDT-USD',USDC:'USDC-USD'};
+/** Coinbase Exchange has no USDC-USD market (its candles return 404), and the retail spot endpoint answers a fixed
+ * "1" for USDC: a conversion rate, not a price. So Coinbase is not asked for USDC, as in the recorder (worker/index.ts). */
+const COINBASE_PRODUCT:Partial<Record<Asset,string>>={USDT:'USDT-USD'};
 const KRAKEN_PAIR:Record<Asset,string>={USDT:'USDTZUSD',USDC:'USDCUSD'};
-interface PriceProvider{name:string;series(asset:Asset,signal:AbortSignal):Promise<{at:number;usd:number}[]>;spot(asset:Asset,signal:AbortSignal):Promise<number|null>}
+/** `name` labels a sample taken from the provider's 5-minute series, `spotName` one taken from its spot price while the page is open. */
+interface PriceProvider{name:string;spotName:string;series(asset:Asset,signal:AbortSignal):Promise<{at:number;usd:number}[]>;spot(asset:Asset,signal:AbortSignal):Promise<number|null>}
+async function okJson<T>(url:string,signal:AbortSignal):Promise<T>{
+ const res=await fetch(url,{signal});
+ // An error reply (a 429 above all) can still parse as JSON with no price in it. Treat it as a failure, so the next provider is asked.
+ if(!res.ok)throw Error(`HTTP ${res.status}`);
+ return await res.json() as T;
+}
 const PRICE_PROVIDERS:PriceProvider[]=[
- {name:'CoinGecko public API, 5-minute market sample nearest to block time',
+ {name:'CoinGecko public API, 5-minute market sample nearest to block time',spotName:'CoinGecko public API, spot price sampled while the page was open',
   async series(asset,signal){
    const res=await fetch(`${COINGECKO}/coins/${COINGECKO_IDS[asset]}/market_chart?vs_currency=usd&days=1`,{signal});
    if(!res.ok)throw Error(`HTTP ${res.status}`);
@@ -98,22 +107,24 @@ const PRICE_PROVIDERS:PriceProvider[]=[
    return (j.prices??[]).filter(([at,usd])=>typeof at==='number'&&typeof usd==='number').map(([at,usd])=>({at,usd}));
   },
   async spot(asset,signal){
-   const j=await (await fetch(`${COINGECKO}/simple/price?ids=${COINGECKO_IDS[asset]}&vs_currencies=usd&precision=6`,{signal})).json() as Record<string,{usd?:number}>;
+   const j=await okJson<Record<string,{usd?:number}>>(`${COINGECKO}/simple/price?ids=${COINGECKO_IDS[asset]}&vs_currencies=usd&precision=6`,signal);
    return j[COINGECKO_IDS[asset]]?.usd??null;
   }},
- {name:'Coinbase Exchange public API, 5-minute candle nearest to block time',
+ {name:'Coinbase Exchange public API, 5-minute candle nearest to block time',spotName:'Coinbase public API, spot price sampled while the page was open',
   async series(asset,signal){
-   const res=await fetch(`https://api.exchange.coinbase.com/products/${COINBASE_PRODUCT[asset]}/candles?granularity=300`,{signal});
+   const product=COINBASE_PRODUCT[asset];if(!product)return [];
+   const res=await fetch(`https://api.exchange.coinbase.com/products/${product}/candles?granularity=300`,{signal});
    if(!res.ok)throw Error(`HTTP ${res.status}`);
    const rows=await res.json() as number[][]; // [time,low,high,open,close,volume]
    return rows.filter(r=>Array.isArray(r)&&r.length>=5&&Number.isFinite(r[4])).map(r=>({at:r[0]*1000,usd:r[4]}));
   },
   async spot(asset,signal){
-   const j=await (await fetch(`https://api.coinbase.com/v2/prices/${COINBASE_PRODUCT[asset]}/spot`,{signal})).json() as {data?:{amount?:string}};
+   const product=COINBASE_PRODUCT[asset];if(!product)return null;
+   const j=await okJson<{data?:{amount?:string}}>(`https://api.coinbase.com/v2/prices/${product}/spot`,signal);
    const v=j.data?.amount?Number(j.data.amount):null;
    return v!==null&&Number.isFinite(v)?v:null;
   }},
- {name:'Kraken public API, 5-minute OHLC sample nearest to block time',
+ {name:'Kraken public API, 5-minute OHLC sample nearest to block time',spotName:'Kraken public API, last trade price sampled while the page was open',
   async series(asset,signal){
    const res=await fetch(`https://api.kraken.com/0/public/OHLC?pair=${KRAKEN_PAIR[asset]}&interval=5`,{signal});
    if(!res.ok)throw Error(`HTTP ${res.status}`);
@@ -124,7 +135,7 @@ const PRICE_PROVIDERS:PriceProvider[]=[
    return rows.map(r=>({at:Number(r[0])*1000,usd:Number(r[4])})).filter(s=>Number.isFinite(s.at)&&Number.isFinite(s.usd));
   },
   async spot(asset,signal){
-   const j=await (await fetch(`https://api.kraken.com/0/public/Ticker?pair=${KRAKEN_PAIR[asset]}`,{signal})).json() as {result?:Record<string,{c?:string[]}>,error?:string[]};
+   const j=await okJson<{result?:Record<string,{c?:string[]}>,error?:string[]}>(`https://api.kraken.com/0/public/Ticker?pair=${KRAKEN_PAIR[asset]}`,signal);
    if(j.error?.length)throw Error(j.error.join(';'));
    const key=Object.keys(j.result??{})[0];
    const v=key?Number(j.result![key].c?.[0]):null;
@@ -244,7 +255,7 @@ export function createLiveSource():LiveSource{
    for(const provider of PRICE_PROVIDERS){
     try{
      const usd=await provider.spot(asset,signal(10000));
-     if(usd!==null){addSample(series[asset],{at,usd,source:provider.name},cutoff);break;}
+     if(usd!==null){addSample(series[asset],{at,usd,source:provider.spotName},cutoff);break;}
     }catch{/* try the next provider */}
    }
   }
@@ -275,11 +286,13 @@ export function createLiveSource():LiveSource{
   let rpcIndex=0,endpointStrikes=0,failures=0;
   let lastBlock:number|null=null,tip=0,state:State='CONNECTING',lastReceived:number|null=null,polling=false,misconfigured=false;
   let backfillState:{done:number;total:number}|null=null;
-  let plannedBlocks=0,missingBlocks=0,coverageStart:number|null=null,sampledMs=0;
+  let plannedBlocks=0,missingBlocks=0,coverageStart:number|null=null;
   /** Block time of the newest block that could not be loaded. Once it leaves the buffer the gap is in no live window, and the feed may report LIVE again. */
   let missingAt:number|null=null;
   const buffer:Rec[]=[];
   const sampleBuffer:Rec[]=[];
+  /** One entry per unfiltered read: when it was read, the chain time it covered and how many records it added. Its records carry `at` as their block time. */
+  const sampleReads:{at:number;ms:number;count:number}[]=[];
   const ids=new Set<string>();
   /** Spans that have taken new records or new observed time since they were last sealed, so sealing re-does only what changed. */
   const dirty=new Set<number>();
@@ -471,14 +484,28 @@ export function createLiveSource():LiveSource{
    try{
     const to=lastBlock,from=Math.max(0,to-cfg.sampleBlocks+1);
     const logs=await getAllLogs(from,to);
-    const now=Date.now();
+    const now=Date.now();let count=0;
     for(const log of logs){
      const r=decodeTransferLog(chain,log,now,a=>tokens[a]??null,priceFor,'sample');
-     if(r){classifyRec(r,attributionFor);sampleBuffer.push(r);}
+     if(r){classifyRec(r,attributionFor);sampleBuffer.push(r);count++;}
     }
-    sampledMs+=(to-from+1)*cfg.slotMs;
-    if(sampleBuffer.length>SAMPLE_CAP)sampleBuffer.splice(0,sampleBuffer.length-SAMPLE_CAP);
+    sampleReads.push({at:now,ms:(to-from+1)*cfg.slotMs,count});
+    trimSamples(now);
    }catch{/* the sample is a nicety; never let it disturb the feed */}
+  }
+
+  /**
+   * Keep whole reads only, so the seconds reported always match the records held. A read is dropped once it is older
+   * than anything playback reaches (RETENTION_MS plus an hour, the same horizon as the price samples), or, oldest
+   * first, while the buffer is over SAMPLE_CAP. The newest read is always kept.
+   */
+  function trimSamples(now:number){
+   const cutoff=now-RETENTION_MS-3600000;
+   let held=sampleReads.reduce((n,r)=>n+r.count,0);
+   while(sampleReads.length>1&&(sampleReads[0].at<cutoff||held>SAMPLE_CAP))held-=sampleReads.shift()!.count;
+   const oldest=sampleReads.length?sampleReads[0].at:Infinity;
+   let i=0;while(i<sampleBuffer.length&&sampleBuffer[i].blockTime<oldest)i++;
+   if(i)sampleBuffer.splice(0,i);
   }
 
   function prune(){
@@ -501,7 +528,8 @@ export function createLiveSource():LiveSource{
    poll,sample,
    progress:()=>backfillState,
    get state(){return state;},
-   get sampledMs(){return sampledMs;},
+   /** Chain time read by the reads inside a window, counted as the window counts a record: start < at <= end. */
+   sampledMsIn:(start:number,end:number)=>sampleReads.reduce((n,r)=>r.at>start&&r.at<=end?n+r.ms:n,0),
    health:()=>({
     chain,
     status:misconfigured?'Misconfigured':state==='LIVE'?'LIVE':state==='BACKFILLING'?'Backfilling':state==='CATCHING UP'?(missingBlocks?'Partial':'Delayed'):state==='RECONNECTING'?'Reconnecting':'Connecting',
@@ -664,10 +692,10 @@ export function createLiveSource():LiveSource{
   const dorm=dormancyInfo();
   const dormant=active.reduce((n,f)=>n+(dorm.counts[f.chain]?.dormant??0),0),registered=active.reduce((n,f)=>n+(dorm.counts[f.chain]?.evidenced??0),0);
   const sampleRecs:Rec[]=[];let sampledMs=0;
-  for(const f of active){sampleRecs.push(...f.sampleBuffer);sampledMs+=f.sampledMs;}
+  for(const f of active){sampleRecs.push(...f.sampleBuffer);sampledMs+=f.sampledMsIn(at-WINDOWS['1H'],at);}
   // The unfiltered sample describes recently read chain time, so it belongs to the live windows. Attaching it
   // to a 24H or 7D figure would invite reading it as that window's denominator, which it is not.
-  if(sampleRecs.length&&!long){const t:Totals=aggregate(sampleRecs,'1H',at).totals;s.sample={totals:t,sampledMs};}
+  if(sampledMs>0&&!long){const t:Totals=aggregate(sampleRecs,'1H',at).totals;s.sample={totals:t,sampledMs};}
   const loading=active.map(f=>f.progress()).filter((p):p is {done:number;total:number}=>!!p);
   const gaps=active.map(f=>({chain:f.chain,...f.coverage()})).filter(c=>c.missingBlocks);
   const starts=active.filter(f=>f.progress()===null).map(f=>({chain:f.chain,start:f.coverage().start})).filter((c):c is {chain:Chain;start:number}=>c.start!==null);
@@ -684,16 +712,16 @@ export function createLiveSource():LiveSource{
    sampledMs?`A separate unfiltered sample covering ${Math.round(sampledMs/1000).toLocaleString()} seconds of chain time is read periodically to show how small the evidenced share is; it is reported as a sample and never scaled up into an estimate.`:'',
    'Block times inside the backfilled hour are interpolated between fetched headers.',
    long&&recorded&&sources&&sources.recorder+sources.backfilled>0
-    ?`This ${window} window is assembled from ${window==='7D'?'a week':'24 hours'} of sealed quarter-hour history: ${hms(sources.browser)} recorded by THIS BROWSER and ${hms(sources.recorder+sources.backfilled)} by the shared history recorder${sources.backfilled?` (${hms(sources.backfilled)} of it read back from the chains when the recorder started)`:''}, which reads the same public nodes and seals each 15 minutes with the same code. For each chain and quarter hour the better-observed record is used, never both, and nothing is scaled up. It covers ${hms(recorded.observedMs)} of the ${hms(recorded.windowMs)} window${recorded.perChain.length>1?` (least-covered chain: ${recorded.perChain.reduce((a,b)=>a.share<b.share?a:b).chain})`:''}. Transfer-level evidence and the unfiltered sample stay on the 5M and 1H windows, where the raw records are still held.`
+    ?`This ${window} window is assembled from ${window==='7D'?'a week':'24 hours'} of sealed quarter-hour history: ${hms(sources.browser)} recorded by THIS BROWSER and ${hms(sources.recorder+sources.backfilled)} by the shared history recorder${sources.backfilled?` (${hms(sources.backfilled)} of it read back from the chains when the recorder started)`:''}, which reads the same public nodes and seals each 15 minutes with the page’s code as of its last deploy. For each chain and quarter hour the better-observed record is used, never both, and nothing is scaled up. It covers ${hms(recorded.observedMs)} of the ${hms(recorded.windowMs)} window${recorded.perChain.length>1?` (least-covered chain: ${recorded.perChain.reduce((a,b)=>a.share<b.share?a:b).chain})`:''}. Transfer-level evidence and the unfiltered sample stay on the 5M and 1H windows, where the raw records are still held.`
     :long&&recorded
     ?`This ${window} window is assembled from ${window==='7D'?'a week':'24 hours'} of history THIS BROWSER recorded: each completed 15 minutes was reduced to its exact accounting and kept locally, never uploaded and never shared. It covers ${hms(recorded.observedMs)} of the ${hms(recorded.windowMs)} window${recorded.perChain.length>1?` (least-covered chain: ${recorded.perChain.reduce((a,b)=>a.share<b.share?a:b).chain})`:''}. Transfer-level evidence and the unfiltered sample stay on the 5M and 1H windows, where the raw records are still held.`
     :remote.enabled
     ?'The 5M and 1H windows read the transfers still held in memory. 24H and 7D are offered once enough of them has been recorded, by this browser or the shared history recorder.'
     :'The 5M and 1H windows read the transfers still held in memory. 24H and 7D are offered once this browser has recorded enough of them itself.',
    long&&mixedRegistry&&remote.enabled?'Part of this window was recorded under a different version of the evidence registry. The figures are what could be attributed under that version at the time.'
-    :long&&mixedRegistry?'Part of this window was recorded under an earlier version of the evidence registry, which attributed fewer wallets than the current one. The figures are what this browser could attribute at the time.':'',
-   long?'Baselines compare this corridor with the four preceding windows of the same length from the same recorded history, and are shown only where each of those windows was observed too.':'Baselines on the 1H window compare this corridor with the four preceding complete hours this browser recorded, aligned to the quarter-hour, and are shown only where each of those hours was observed too; because they enter the ranking, the order of the leading corridors can differ between browsers with different recorded history.',
-   !long&&baselineMixed?'Some of that history was recorded under an earlier version of the evidence registry, which attributed fewer wallets than the current one; the baselines are what this browser could attribute at the time.':'',
+    :long&&mixedRegistry?'Part of this window was recorded under an earlier version of the evidence registry. The figures are what this browser could attribute under that version at the time.':'',
+   long?'Baselines compare this corridor with the four preceding windows of the same length from the same recorded history, and are shown only where each of those windows was observed too.':'Baselines on the 1H window compare this corridor with the four preceding complete hours of recorded history, this browser’s own and, where it is on, the shared recorder’s, aligned to the quarter-hour, and are shown only where each of those hours was observed too; because they enter the ranking, the order of the leading corridors can differ between browsers with different recorded history.',
+   !long&&baselineMixed?'Some of that history was recorded under a different version of the evidence registry; the baselines are what could be attributed under that version at the time.':'',
    'Routes are drawn only between evidenced wallets in different jurisdictions. On Base and Arbitrum most evidence is DERIVED from an Ethereum label on the same plain key-controlled account, is marked as such in the evidence panel, and never exceeds HIGH. Tron evidence is first-party only: a Tronscan public name tag on the address itself, never derived.',
    inferred.size?`${inferred.size} exchange deposit address${inferred.size===1?' is':'es are'} currently INFERRED from observed sweeps into labelled hot wallets and marked as such in the evidence panel.`:'',
    'Single-evidenced activity lights up its jurisdiction without drawing a route.',
