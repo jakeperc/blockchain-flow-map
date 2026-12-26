@@ -11,7 +11,7 @@ const assert=require('node:assert/strict');
 const root=process.argv[2]||'/tmp/ledger-atlas-check';
 const {aggregate,aggregateSpan,selectUnattributed}=require(root+'/engine.js');
 const {WINDOWS}=require(root+'/model.js');
-const {BUCKET_MS,bucketOf,sealBucket,sealSpan,mergeRollups,windowBins,mergeUnmapped,partsInWindow,coverageOf,baselineFor,applyBaselines,registryVersionsOf,partsForChains,toStored,fromStored,deducePairs,TOP_TRANSACTIONS,BASELINE_SAMPLES}=require(root+'/rollup.js');
+const {BUCKET_MS,bucketOf,sealBucket,sealSpan,mergeRollups,windowBins,mergeUnmapped,partsInWindow,coverageOf,offeredChains,offerProgress,baselineFor,applyBaselines,registryVersionsOf,partsForChains,toStored,fromStored,deducePairs,TOP_TRANSACTIONS,BASELINE_SAMPLES}=require(root+'/rollup.js');
 
 const close=(a,b,what)=>assert.ok(Math.abs(a-b)<.01,`${what??''}: ${a} != ${b}`);
 // A bucket boundary, so spans tile the window exactly and the arithmetic is comparable without slack.
@@ -402,6 +402,24 @@ const fullDay=chains=>chains.map(chain=>({chain,observedMs:BUCKET_MS}));
  const ax=both.pairs.find(p=>p.to==='Xray Exchange');
  close(ax.usdValue,110,'a deduced and a recorded value add');
  assert.equal(ax.transactionCount,null,'a count that is unknown for part of a window is unknown for the window');
+}
+
+/* ---------- A chain with a recording gap is left out by name, and cannot lock the window for the rest ---------- */
+{
+ const seven=['Ethereum','Base','Arbitrum','Avalanche','Polygon','Optimism','Tron'];
+ const spansOf=(chain,count)=>Array.from({length:count},(_,i)=>sealBucket([],at-(i+1)*BUCKET_MS,opts([{chain,observedMs:BUCKET_MS}])));
+ const day=counts=>seven.flatMap((c,i)=>spansOf(c,counts[i]));
+ // The 2026-12-23 outage: six chains recorded in full, Arbitrum not at all.
+ const lost=day([96,96,0,96,96,96,96]);
+ assert.equal(coverageOf(lost,'24H',at,seven).share,0,'the weakest chain has nothing');
+ assert.deepEqual(offeredChains(lost,'24H',at,seven,.8),{used:seven.filter(c=>c!=='Arbitrum'),omitted:['Arbitrum']},'the other six are offered and the lost one is named');
+ assert.deepEqual(offeredChains(day([96,96,96,96,96,96,96]),'24H',at,seven,.8),{used:seven,omitted:[]},'nothing is left out of a whole window');
+ assert.equal(offeredChains(lost,'24H',at,['Arbitrum'],.8),null,'the lost chain alone stays locked');
+ assert.equal(offeredChains(day([96,96,96,0,0,0,0]),'24H',at,seven,.8),null,'three of seven chains are not "All chains"');
+ assert.equal(offeredChains(day([96,96,96,96,0,0,0]),'24H',at,seven,.8).omitted.length,3,'four of seven are, with three named');
+ assert.equal(offeredChains([],'24H',at,seven,.8),null,'no history is no window');
+ assert.equal(offeredChains([],'24H',at,[],.8),null,'no chains is no window');
+ close(offerProgress(coverageOf(day([96,96,96,48,24,0,0]),'24H',at,seven)).share,.5,'progress is that of the chain that would complete the majority');
 }
 
 /* ---------- Registry versions are reported, not silently mixed ---------- */

@@ -106,6 +106,8 @@ export interface Snapshot {
    * without extrapolating. The backend, which sees every transfer, leaves it undefined.
    */
   sample?:{totals:Totals;sampledMs:number};
+  /** Chains asked for but left out of a 24H or 7D window because too little of it was recorded there. None of their transfers are in the figures. */
+  omittedChains?:Chain[];
 }
 export const UNKNOWN:Attribution={entity:'Unattributed address',addressCluster:'unknown',category:'unknown',jurisdiction:null,confidence:'UNKNOWN',score:0,source:'No admissible evidence',sourceUrl:null,evidenceNote:'No verified entity-to-jurisdiction relationship is available.',lastVerified:'',association:'unknown'};
 export function admissible(a:Attribution,at:number):boolean {

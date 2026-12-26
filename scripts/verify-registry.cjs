@@ -165,6 +165,10 @@ for(const [chain,cfg] of Object.entries(FEEDS)){
  const filter=watchedAddresses(chain).length,registry=evidencedAddresses(chain).length;
  if(filter>cap)errors.push(`${chain}: the live filter has ${filter} addresses (of ${registry} evidenced) but ${large.find(e=>(e.maxTopics??0)===cap).url} accepts at most ${cap} (measured ${ENDPOINTS_MEASURED}); re-measure dormancy, or shard the query`);
  else if(filter>cap*.95)warnings.push(`${chain}: live filter ${filter} is within 5% of the ${cap}-address endpoint cap`);
+ // One provider closing must not stop a chain, as Tenderly's did on Arbitrum in 2026-12: two operators at least, by registrable domain.
+ const operators=new Set(large.map(e=>new URL(e.url).hostname.split('.').slice(-2).join('.')));
+ if(operators.size<2)errors.push(`${chain}: the filter is served by ${[...operators].join(', ')} alone; list a second operator`);
+ for(const e of cfg.endpoints)if(e.narrowRange!==undefined&&(e.largeBody||!(e.narrowRange>0)))errors.push(`${chain}: ${e.url} has a narrowRange, which only a small-call endpoint may carry, as a positive block count`);
  if(cfg.chunk>span)errors.push(`${chain}: chunk of ${cfg.chunk} blocks exceeds the smallest measured range cap (${span}) among the filter endpoints`);
  filterSlots[chain]=`${filter}/${cap} (registry ${registry})`;
 }

@@ -39,17 +39,17 @@ file whenever a cap or chunk size is re-measured.
   | Ethereum | eth-pokt.nodies.app | no | 403 on any large POST | – | 50 | `*` |
   | Base | base-rpc.publicnode.com | yes | 4,800+ | ~323 KB+ | 5,000+ on 2026-10-21; refuses blocks older than about half a day (HTTP 403 "Archive requests require a personal token") | `*` |
   | Base | base.gateway.tenderly.co | yes (since 2026-10-21) | 4,800+ over 1,000 blocks | ~323 KB+ | 1,000 (1,001 passes; 1,100 gets HTTP 200 "invalid params"), the same 90 days back | `*` |
-  | Base | rpc.sentio.xyz/base | yes (since 2026-10-21) | 4,800+ over 1,000 blocks | ~323 KB+ | 1,000 (1,001: HTTP 429 "public eth_getLogs is limited to 1000 blocks"), the same 90 days back | echoes origin |
+  | Base | rpc.sentio.xyz/base | **narrow fallback since 2026-12-26** (100 blocks: HTTP 429 above that); the limits in this row are 2026-10-21's | 4,800+ over 1,000 blocks | ~323 KB+ | 1,000 (1,001: HTTP 429 "public eth_getLogs is limited to 1000 blocks"), the same 90 days back | echoes origin |
   | Base | mainnet.base.org | no (demoted 2026-10-21) | – | – | 2,000 on 2026-09-21. On 2026-10-21 a browser's filtered read got HTTP 413 with -32614 "eth_getLogs is limited to a 200 range"; later that day every eth_getLogs, a one-block unfiltered read included, got HTTP 429 -32011 "request limit reached" while other methods answered | echoes origin |
   | Base | 1rpc.io/base | no | 1,200 over 50 blocks (1,600 passed 2/3) on 2026-10-21; 815 passed and 1,000 rate-limited on 2026-09-21 | ~81 KB | 50 | `*` |
   | Base | 8453.rpc.thirdweb.com | measured 2026-10-21, not listed | 4,800+ over 1,000 blocks | ~323 KB+ | 1,000 (1,500: HTTP 200 "Log response size exceeded. Maximum allowed number of requested blocks is 1000") | `*` |
-  | Arbitrum | arbitrum.gateway.tenderly.co | yes | 1,000 (1,024 "exceed max topics") | ~67 KB | 5,000+ | `*` |
+  | Arbitrum | arbitrum.gateway.tenderly.co | **no: closed, found 2026-12-26** (HTTP 429 -32005 "Public access is temporarily limited, use an access key"); the limits in this row are 2026-09-21's | 1,000 (1,024 "exceed max topics") | ~67 KB | 5,000+ | `*` |
   | Arbitrum | arb1.arbitrum.io/rpc | yes | 997: 1,000 selectors incl. 2 contracts + event topic | ~67 KB | 5,000+ | `*` |
   | Arbitrum | arbitrum.drpc.org | no | 1,000 over 100 blocks | ~67 KB | 100 | `*` |
   | Arbitrum | 1rpc.io/arb | no | rate-limited at 773 | – | 50 | `*` |
   | Polygon | polygon.gateway.tenderly.co | yes | 1,000 (1,024 "not supported") | ~67 KB | 5,000 (**200,000** for the dormancy scan, 90 days back) | `*` |
   | Polygon | polygon-bor-rpc.publicnode.com | yes | 1,000 (1,024 "exceed max topics") | ~67 KB | 5,000; prunes past ~37 hours | `*` |
-  | Polygon | rpc.sentio.xyz/matic | yes | 4,800+ | ~323 KB+ | 5,000 (10,000 for the scan, 90 days back) | echoes origin |
+  | Polygon | rpc.sentio.xyz/matic | **narrow fallback since 2026-12-26** (100 blocks); the limits in this row are 2026-10-01's | 4,800+ | ~323 KB+ | 5,000 (10,000 for the scan, 90 days back) | echoes origin |
   | Polygon | polygon.drpc.org | no (demoted 2026-10-01) | 1,000 | ~67 KB | 100 | `*` |
   | Polygon | polygon-rpc.com | – | **key-gated**: HTTP 401 "API key disabled, tenant disabled" | – | – | `*` |
   | Avalanche | api.avax.network/ext/bc/C/rpc | no (demoted 2026-10-21) | 1,024 over 100 blocks; 1,200 rate-limited 3/3 (HTTP 429) | ~69 KB | **100** on 2026-10-21 (10 earlier that day; 5,000, and 500,000 for the scan, on 2026-09-25). A wider filtered read gets HTTP 200 with -32602 "block range too large". 100 blocks still served 90 days back | echoes origin |
@@ -65,6 +65,12 @@ file whenever a cap or chunk size is re-measured.
   | Optimism | optimism.drpc.org | no | refuses filtered ranges on the free plan | – | 100 | `*` |
   | Tron | api.trongrid.io/jsonrpc | yes (since 2026-10-06) | 1,000 | ~67 KB | 1,200 in 3.5 s; refuses replies over 10,000 logs; 90 days back answers | `*` |
   | Tron | tron-evm-rpc.publicnode.com | yes (since 2026-10-06) | 1,000 ("exceed max topics: 1000") | ~67 KB | 1,200 in 17 s | `*` |
+
+  **Added 2026-12-26** (docs/measurements/2026-12-26/), after losing one provider had stopped Arbitrum's recording for
+  three days: Pocket Network on all seven chains, blockpi on Base and Optimism, and publicnode on Ethereum serve the
+  filter. drpc, Sentio and api.avax.network serve it over 100 blocks as *narrow* endpoints: when every filter endpoint
+  has failed, the same blocks are read from them in pieces (`narrowPieces` in `live-core.ts`, at most 18), all or
+  nothing. `verify-registry.cjs` fails the build when one operator alone serves a chain's filter.
 
   Polygon and Avalanche were first measured 2026-09-25, and Polygon and Optimism were re-measured on 2026-10-01
   when they went live (docs/measurements/2026-10-01/). Avalanche was re-measured on 2026-10-21, after

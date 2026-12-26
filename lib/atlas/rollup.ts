@@ -322,6 +322,23 @@ export function coverageOf(parts:readonly Rollup[],window:WindowKey,at:number,ch
  return {windowMs,observedMs:Math.min(...[windowMs,...perChain.map(c=>c.observedMs)]),share,perChain};
 }
 
+/**
+ * The chains a long window can honestly be shown for: those observed to at least `minShare`. A chain below it is left out
+ * whole, never added in part, and the caller must name it. Null unless more than half of
+ * the chains asked for remain, so one lost feed cannot lock the window for the rest, while a mostly unrecorded window
+ * stays locked, as does a single chain asked for by name.
+ */
+export function offeredChains(parts:readonly Rollup[],window:WindowKey,at:number,chains:readonly Chain[],minShare:number):{used:Chain[];omitted:Chain[]}|null{
+ const {perChain}=coverageOf(parts,window,at,chains);
+ const used=perChain.filter(c=>c.share>=minShare).map(c=>c.chain),omitted=perChain.filter(c=>c.share<minShare).map(c=>c.chain);
+ return used.length*2>chains.length?{used,omitted}:null;
+}
+/** How far a window is from being offered: the observed time of the chain whose recording would complete the majority offeredChains() needs. */
+export function offerProgress(coverage:WindowCoverage):{share:number;observedMs:number}{
+ const best=[...coverage.perChain].sort((a,b)=>b.share-a.share),deciding=best[Math.floor(best.length/2)];
+ return deciding?{share:deciding.share,observedMs:deciding.observedMs}:{share:0,observedMs:0};
+}
+
 export interface Baseline {mean:number;samples:number;ratio:number|null;z:number|null}
 /**
  * A corridor's baseline from this browser's own history: the mean of the four preceding windows of equal

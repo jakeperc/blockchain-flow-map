@@ -22,7 +22,7 @@ import {CONTRACTS,ERC20_TRANSFER_TOPIC,type EvmLog} from '../lib/atlas/evm';
 import {rpcAddress} from '../lib/atlas/tron';
 import {watchedAddresses,knownAttribution,isDerived,ENTITIES,registryVersion} from '../lib/atlas/known-entities';
 import {EXPLORERS} from '../lib/atlas/geography';
-import {decodeTransferLog,makeBlockTimeFn,nextPollRange,readInterval,type Rec,type Sample} from '../lib/atlas/live-core';
+import {decodeTransferLog,makeBlockTimeFn,narrowPieces,nextPollRange,readInterval,type Rec,type Sample} from '../lib/atlas/live-core';
 import {BUCKET_MS,STORED_SCHEMA,toStored,type StoredRollup} from '../lib/atlas/rollup';
 import {CONTEXT_MS,PRICE_TOLERANCE_MS,SEAL_DELAY_MS,DAY_FORMAT,MANIFEST_FORMAT,encodeDay,fromRow,priceFromFirst,sealChainBucket,toRow,type Interval,type RecordRow,type RecorderRegistry} from '../lib/atlas/recorder-core';
 import type {Asset,Chain} from '../lib/atlas/model';
@@ -116,30 +116,44 @@ async function fetchPrices(env:Env,now:number,cursors:Map<Chain,Cursor>,log:Reco
 
 /** One call, tried on each endpoint in turn until one answers with a result. A JSON-RPC refusal moves on as an HTTP error does. */
 async function rpc<T>(urls:string[],method:string,params:unknown[]):Promise<T>{
- let last='no endpoint';
+ let last='no endpoint',capped='';
  for(const url of urls){
   try{
    const res=await fetch(url,{method:'POST',headers:{'content-type':'application/json','user-agent':UA},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:AbortSignal.timeout(25000)});
    const j=await res.json().catch(()=>null) as {result?:T;error?:{code?:number;message?:string}}|null;
    if(res.ok&&j&&j.error===undefined&&j.result!==undefined&&j.result!==null)return j.result;
    last=`${url}: HTTP ${res.status} ${j?.error?`${j.error.code} ${String(j.error.message).slice(0,80)}`:''}`;
+   if(tooManyLogs(last))capped=last; // kept, so that a later endpoint's other error cannot hide a reply that needs a smaller read
   }catch(e){last=`${url}: ${(e as Error).name}`;}
  }
- throw Error(`${method} failed on every endpoint; last ${last}`);
+ throw Error(`${method} failed on every endpoint; last ${capped||last}`);
 }
 const tokensOf=(chain:Chain)=>Object.fromEntries(Object.entries(CONTRACTS[chain]??{}).map(([a,t])=>[rpcAddress(chain,a),t]));
 const topicsOf=(chain:Chain)=>watchedAddresses(chain).map(a=>'0x'+rpcAddress(chain,a).slice(2).padStart(64,'0'));
 const filterUrls=(cfg:FeedConfig)=>cfg.endpoints.filter(e=>e.largeBody).map(e=>e.url);
+const narrowOf=(cfg:FeedConfig)=>cfg.endpoints.filter(e=>e.narrowRange);
 const allUrls=(cfg:FeedConfig)=>cfg.endpoints.map(e=>e.url);
 const blockTime=async(cfg:FeedConfig,n:number)=>parseInt((await rpc<{timestamp:string}>(allUrls(cfg),'eth_getBlockByNumber',[hex(n),false])).timestamp,16)*1000;
 const tipOf=async(cfg:FeedConfig)=>parseInt(await rpc<string>(allUrls(cfg),'eth_blockNumber',[]),16)-TIP_LAG;
 
+/** One filtered read, as the page makes it: whole from the filter endpoints, or, when all of them fail, in pieces from the narrow ones. A read over the log cap is not split here; readBack() halves it. */
+async function filteredLogs(chain:Chain,cfg:FeedConfig,from:number,to:number,position:unknown[]):Promise<EvmLog[]>{
+ const address=Object.keys(tokensOf(chain)),query=(a:number,b:number)=>[{fromBlock:hex(a),toBlock:hex(b),address,topics:[ERC20_TRANSFER_TOPIC,...position]}];
+ try{return await rpc<EvmLog[]>(filterUrls(cfg),'eth_getLogs',query(from,to));}
+ catch(e){
+  const narrow=narrowOf(cfg),pieces=tooManyLogs(e)?[]:narrowPieces(from,to,narrow.map(x=>x.narrowRange!));
+  if(!pieces.length)throw e;
+  const out:EvmLog[]=[];
+  for(const [a,b] of pieces)out.push(...await rpc<EvmLog[]>(narrow.map(x=>x.url),'eth_getLogs',query(a,b)));
+  return out;
+ }
+}
 /** The page's settlement query: transfers with a watched address as sender, then as receiver. Decoded unpriced; sealing prices them. */
 async function readTransfers(chain:Chain,cfg:FeedConfig,from:number,to:number,timeOf:(n:number)=>number):Promise<Rec[]>{
- const base={fromBlock:hex(from),toBlock:hex(to),address:Object.keys(tokensOf(chain))},topics=topicsOf(chain),tokens=tokensOf(chain);
- const sent=await rpc<EvmLog[]>(filterUrls(cfg),'eth_getLogs',[{...base,topics:[ERC20_TRANSFER_TOPIC,topics,null]}]);
+ const topics=topicsOf(chain),tokens=tokensOf(chain);
+ const sent=await filteredLogs(chain,cfg,from,to,[topics,null]);
  if(cfg.pauseMs)await sleep(cfg.pauseMs);
- const recv=await rpc<EvmLog[]>(filterUrls(cfg),'eth_getLogs',[{...base,topics:[ERC20_TRANSFER_TOPIC,null,topics]}]);
+ const recv=await filteredLogs(chain,cfg,from,to,[null,topics]);
  const ids=new Set<string>(),out:Rec[]=[];
  for(const log of [...sent,...recv]){
   const r=decodeTransferLog(chain,log,timeOf(parseInt(log.blockNumber,16)),a=>tokens[a]??null,()=>null);
@@ -272,6 +286,12 @@ async function sealBatch(env:Env,c:Cursor,buckets:number[],sourceCount:Record<st
 
 /* ---------- Publishing ---------- */
 
+/** Per chain, the share of the last 24 hours of sealed quarter hours that was observed. A chain that stops being read shows here, although the manifest keeps being published. */
+async function recordedShare(env:Env,now:number):Promise<Map<string,number>>{
+ const {results}=await env.DB.prepare("SELECT chain,SUM(json_extract(json,'$.coverage[0].observedMs')) AS ms FROM spans WHERE bucket>=? GROUP BY chain").bind(floorTo(now)-86400000-BUCKET_MS).all<{chain:string;ms:number|null}>();
+ return new Map(results.map(r=>[r.chain,Math.min(1,Math.round((r.ms??0)/864000)/100)]));
+}
+
 async function gzip(text:string):Promise<ArrayBuffer>{
  return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
 }
@@ -292,10 +312,11 @@ async function publish(env:Env,now:number,cursors:Map<Chain,Cursor>,log:Record<s
  }
  const {results:days}=await env.DB.prepare('SELECT day,file,spans,bytes FROM days WHERE file IS NOT NULL ORDER BY day').all<{day:string;file:string;spans:number;bytes:number}>();
  if(!dirty.length&&days.length)return;
+ const recorded=await recordedShare(env,now);
  const manifest={
   format:MANIFEST_FORMAT,dayFormat:DAY_FORMAT,schema:STORED_SCHEMA,registry:REGISTRY.version,updatedAt:now,
   // Spans of a quarter hour ending at or before `liveSince` were backfilled (D8 point 10); `backfilledTo` is how far back reading has reached.
-  chains:Object.fromEntries([...cursors.values()].map(c=>[c.chain,{liveSince:c.live_since,backfilledTo:c.back_time,backfillDone:c.back_time<=c.back_goal}])),
+  chains:Object.fromEntries([...cursors.values()].map(c=>[c.chain,{liveSince:c.live_since,backfilledTo:c.back_time,backfillDone:c.back_time<=c.back_goal,recorded24h:recorded.get(c.chain)??0}])),
   days:days.map(d=>({day:d.day,file:`v1/day/${d.file}`,spans:d.spans,bytes:d.bytes}))
  };
  await env.HISTORY.put('manifest.json',JSON.stringify(manifest),{httpMetadata:{contentType:'application/json; charset=utf-8'}});
