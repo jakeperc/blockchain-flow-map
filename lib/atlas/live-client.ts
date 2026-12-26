@@ -35,8 +35,8 @@ import {EXPLORERS} from './geography';
 import {FEEDS,type FeedConfig} from './feeds';
 import {rpcAddress} from './tron';
 import {knownAttribution,isDerived,watchedAddresses,dormancyInfo,registryHealth,registryVersion,ENTITIES} from './known-entities';
-import {addressKey,classifyRec,decodeTransferLog,inferDeposits,makeBlockTimeFn,nextPollRange,planChunks,priceAt,pruneRecords,readInterval,replyVerdict,addSample,type Rec,type Sample} from './live-core';
-import {BUCKET_MS,bucketOf,sealSpan,mergeRollups,mergeUnmapped,coverageOf,partsForChains,applyBaselines,registryVersionsOf,toStored,fromStored,type Rollup} from './rollup';
+import {addressKey,classifyRec,decodeTransferLog,inferDeposits,makeBlockTimeFn,narrowPieces,nextPollRange,planChunks,priceAt,pruneRecords,readInterval,replyVerdict,addSample,type Rec,type Sample} from './live-core';
+import {BUCKET_MS,bucketOf,sealSpan,mergeRollups,mergeUnmapped,coverageOf,offeredChains,offerProgress,partsForChains,applyBaselines,registryVersionsOf,toStored,fromStored,type Rollup} from './rollup';
 import {CONTEXT_MS,PRICE_TOLERANCE_MS,SEAL_DELAY_MS,inferOptions,observedMsIn,pickSpans,sealChainBuckets,spanObservedMs,type Interval,type PickedSpan,type RecorderRegistry} from './recorder-core';
 import {createHistoryStore,type HistoryStatus} from './history-store';
 import {createRemoteHistory,type RemoteStatus} from './history-remote';
@@ -49,7 +49,7 @@ export interface LiveSource {
   * (see UNLOCK_SHARE). Call it per render with the current chain filter: the answer changes as history accrues.
   */
  windowsFor(chain:string):WindowKey[];
- /** How much of a window this browser has actually recorded, for explaining a window it cannot yet offer. */
+ /** How much of a window has been recorded on the chain that decides whether it can be offered (offerProgress), for explaining one that cannot yet. */
  windowCoverage(window:WindowKey,chain:string):{share:number;observedMs:number;windowMs:number;needMs:number};
  defaultWindow:WindowKey;
  /** Chains this source actually reads. The UI disables the rest rather than showing an empty map. */
@@ -323,9 +323,8 @@ export function createLiveSource():LiveSource{
   const contracts=Object.keys(tokens);
   const topics=topicsFor(chain);
 
-  /** One request with retries. A rate limit or "can't route" is retried on the same endpoint after a pause; an unreachable or refusing host is abandoned at once, because staying on it burns the whole attempt budget without ever reaching a healthy endpoint. The budget is at least one attempt per endpoint. `large` restricts rotation to endpoints that accept a big request body. A JSON-RPC error (an endpoint's own cap, replyVerdict) moves to the next endpoint too, so one endpoint lowering its cap costs that endpoint, not the chain; when every endpoint refuses, the last refusal is returned and rpc() throws its message, as before. */
-  async function post(body:unknown,large=false):Promise<unknown>{
-   const pool=large?cfg.endpoints.filter(e=>e.largeBody):cfg.endpoints;
+  /** One request with retries. A rate limit or "can't route" is retried on the same endpoint after a pause; an unreachable or refusing host is abandoned at once, because staying on it burns the whole attempt budget without ever reaching a healthy endpoint. The budget is at least one attempt per endpoint. `pool` is the endpoints that can serve this request. A JSON-RPC error (an endpoint's own cap, replyVerdict) moves to the next endpoint too, so one endpoint lowering its cap costs that endpoint, not the chain; when every endpoint refuses, the last refusal is returned and rpc() throws its message, as before. */
+  async function post(body:unknown,pool=cfg.endpoints):Promise<unknown>{
    if(!pool.length)throw Error('no endpoint accepts this request');
    let lastErr:unknown=null,refusal:unknown=null;
    const refusedBy=new Set<string>();
@@ -364,8 +363,8 @@ export function createLiveSource():LiveSource{
    if(refusal)return refusal;
    failures++;throw lastErr??Error('RPC failed');
   }
-  async function rpc<T>(method:string,params:unknown[],large=false):Promise<T>{
-   const body=await post({jsonrpc:'2.0',id:1,method,params},large) as {result?:T;error?:{message?:string}};
+  async function rpc<T>(method:string,params:unknown[],pool=cfg.endpoints):Promise<T>{
+   const body=await post({jsonrpc:'2.0',id:1,method,params},pool) as {result?:T;error?:{message?:string}};
    if(body.error)throw Error(body.error.message??'RPC error');
    return body.result as T;
   }
@@ -383,12 +382,24 @@ export function createLiveSource():LiveSource{
    }
    return out;
   }
+  const filterPool=cfg.endpoints.filter(e=>e.largeBody),narrowPool=cfg.endpoints.filter(e=>e.narrowRange);
+  /** One filtered read. When every endpoint that serves it whole has failed, the narrow ones read the same blocks in pieces: all of them or none, so a partial read is never taken for a whole one. */
+  async function filteredLogs(from:number,to:number,position:unknown[]):Promise<EvmLog[]>{
+   const query=(a:number,b:number)=>[{fromBlock:hex(a),toBlock:hex(b),address:contracts,topics:[ERC20_TRANSFER_TOPIC,...position]}];
+   try{return await rpc<EvmLog[]>('eth_getLogs',query(from,to),filterPool);}
+   catch(err){
+    const pieces=disposed?[]:narrowPieces(from,to,narrowPool.map(e=>e.narrowRange!));
+    if(!pieces.length)throw err;
+    const out:EvmLog[]=[];
+    for(const [a,b] of pieces)out.push(...await rpc<EvmLog[]>('eth_getLogs',query(a,b),narrowPool));
+    return out;
+   }
+  }
   /** Settlement feed: only transfers with an evidenced address in one of the two indexed positions. Sequential, not parallel: the pair shares one endpoint cursor, and a parallel pair leaves the second promise rejecting unhandled when the first fails. */
   async function getEvidencedLogs(from:number,to:number):Promise<EvmLog[]>{
-   const base={fromBlock:hex(from),toBlock:hex(to),address:contracts};
-   const sent=await rpc<EvmLog[]>('eth_getLogs',[{...base,topics:[ERC20_TRANSFER_TOPIC,topics,null]}],true);
+   const sent=await filteredLogs(from,to,[topics,null]);
    if(cfg.pauseMs)await sleep(cfg.pauseMs);
-   const recv=await rpc<EvmLog[]>('eth_getLogs',[{...base,topics:[ERC20_TRANSFER_TOPIC,null,topics]}],true);
+   const recv=await filteredLogs(from,to,[null,topics]);
    return [...sent,...recv];
   }
   /** Denominator sample: a small unfiltered slice, so the evidenced share can be stated rather than guessed. */
@@ -619,6 +630,8 @@ export function createLiveSource():LiveSource{
   const spans=picked().map(p=>p.span);
   return partsForChains(withTail?[...spans,...liveTails(at,chains)]:spans,chains);
  };
+ /** The chains a long window is shown for now, and those left out for a recording gap (offeredChains in rollup.ts). Sealed spans only: the un-sealed tail is under fifteen minutes and cannot decide a day. */
+ const offerFor=(window:WindowKey,chains:readonly Chain[],at:number)=>offeredChains(partsFor(chains,at,false),window,at,chains,UNLOCK_SHARE);
  /**
   * Where a long window's observed time came from: this browser, the recorder while it was recording live, or the
   * recorder's backfill (spans ending at or before its `liveSince`). Only spans wholly inside the window count, as in
@@ -647,7 +660,7 @@ export function createLiveSource():LiveSource{
   // 5M and 1H are aggregated from the raw buffer exactly as they always were. 24H and 7D are merged from this
   // browser's sealed spans plus the un-sealed tail; the two paths share no arithmetic beyond engine.ts itself.
   const long=LONG_WINDOWS.includes(window);
-  const chains=resolvedChains(chain);
+  const asked=resolvedChains(chain),offer=long?offerFor(window,asked,at):null,chains=offer?.used??asked;
   let recorded:ReturnType<typeof coverageOf>|null=null,mixedRegistry=false,baselineMixed=false;
   let sources:ReturnType<typeof sourcesIn>|null=null;
   let s:Snapshot;
@@ -658,6 +671,7 @@ export function createLiveSource():LiveSource{
    recorded=coverageOf(parts,window,at,chains);
    mixedRegistry=registryVersionsOf(parts).length>1;
    sources=sourcesIn(window,at,chains);
+   if(offer?.omitted.length)s.omittedChains=offer.omitted;
   }else{
    s=aggregate(events(chain),window,at);
    // The live hour gets baselines from the sealed spans alone (no tail: the comparison windows must be whole and
@@ -699,10 +713,13 @@ export function createLiveSource():LiveSource{
   const loading=active.map(f=>f.progress()).filter((p):p is {done:number;total:number}=>!!p);
   const gaps=active.map(f=>({chain:f.chain,...f.coverage()})).filter(c=>c.missingBlocks);
   const starts=active.filter(f=>f.progress()===null).map(f=>({chain:f.chain,start:f.coverage().start})).filter((c):c is {chain:Chain;start:number}=>c.start!==null);
-  const chainList=active.map(f=>f.chain).join(', ').replace(/, ([^,]*)$/,' and $1');
+  const chainList=(long?chains:active.map(f=>f.chain)).join(', ').replace(/, ([^,]*)$/,' and $1');
   const tips=active.map(f=>`${f.chain} ${f.coverage().tip.toLocaleString()}`).filter(t=>!/ 0$/.test(t));
   s.message=[
-   `Live from public ${chainList} nodes, read directly by your browser, not through a server.`,
+   !long?`Live from public ${chainList} nodes, read directly by your browser, not through a server.`
+    :remote.enabled?`This ${window} window is recorded history: quarter hours sealed by the shared history recorder, a small server, and by your browser, from public ${chainList} nodes.`
+    :`This ${window} window is history your browser recorded from public ${chainList} nodes.`,
+   offer?.omitted.length?`It leaves out ${offer.omitted.join(', ').replace(/, ([^,]*)$/,' and $1')}: less than ${Math.round(UNLOCK_SHARE*100)}% of the window was recorded there, so none of that activity is in these figures. The 5M and 1H windows read every chain live.`:'',
    tips.length?`At block${tips.length>1?'s':''} ${tips.join(', ')}.`:'',
    loading.length?`Loading the preceding hour: ${loading.reduce((n,p)=>n+p.done,0).toLocaleString()} of ${loading.reduce((n,p)=>n+p.total,0).toLocaleString()} blocks.`:'',
    gaps.length?gaps.map(g=>`${g.missingBlocks.toLocaleString()} of ${g.plannedBlocks.toLocaleString()} ${g.chain} blocks could not be loaded from the public endpoints, so that window is incomplete and is reported as partial rather than live.`).join(' '):'',
@@ -758,7 +775,7 @@ export function createLiveSource():LiveSource{
    * reason — an address can rank 13th in every span and first overall, so merging per-span top lists would
    * produce a plausible but wrong ranking. Both lists are on the 5M and 1H windows, where the records are real.
    */
-  const m=mergeUnmapped(partsFor(resolvedChains(chain),at),window,at);
+  const asked=resolvedChains(chain),m=mergeUnmapped(partsFor(offerFor(window,asked,at)?.used??asked,at),window,at);
   return {items:[],count:m.count,usdValue:m.usdValue,reasons:m.reasons,
    shown:0,shownUsd:0,counterparties:[],entities:m.entities};
  }
@@ -806,15 +823,13 @@ export function createLiveSource():LiveSource{
    if(!historyLoaded)return base;
    const chains=resolvedChains(chain);
    if(!chains.length)return base;
-   // Sealed spans only: the un-sealed tail is under fifteen minutes and cannot decide a day.
-   const parts=partsFor(chains,Date.now(),false);
    const now=Date.now();
-   return [...base,...LONG_WINDOWS.filter(w=>coverageOf(parts,w,now,chains).share>=UNLOCK_SHARE)];
+   return [...base,...LONG_WINDOWS.filter(w=>offerFor(w,chains,now))];
   },
   windowCoverage(window,chain){
    const chains=resolvedChains(chain);
-   const c=coverageOf(partsFor(chains,Date.now(),false),window,Date.now(),chains);
-   return {share:c.share,observedMs:c.observedMs,windowMs:c.windowMs,needMs:Math.max(0,c.windowMs*UNLOCK_SHARE-c.observedMs)};
+   const c=coverageOf(partsFor(chains,Date.now(),false),window,Date.now(),chains),p=offerProgress(c);
+   return {share:p.share,observedMs:p.observedMs,windowMs:c.windowMs,needMs:Math.max(0,c.windowMs*UNLOCK_SHARE-p.observedMs)};
   },
   subscribe(window,chain,cb){const l={window,chain,cb};listeners.add(l);cb(build(window,chain,Date.now()));return()=>{listeners.delete(l);};},
   snapshotAt(window,chain,at){return build(window,chain,at);},
@@ -827,7 +842,7 @@ export function createLiveSource():LiveSource{
    // slider never reaches a "24H" that is mostly unrecorded.
    if(window&&LONG_WINDOWS.includes(window)){
     const chains=resolvedChains(chain),parts=partsFor(chains,now,false);
-    const covered=(at:number)=>chains.length>0&&coverageOf(parts,window,at,chains).share>=UNLOCK_SHARE;
+    const covered=(at:number)=>chains.length>0&&offeredChains(parts,window,at,chains,UNLOCK_SHARE)!==null;
     let start=bucketOf(now)+BUCKET_MS;
     if(!covered(now))return {start:now,end:now};
     while(start-BUCKET_MS>now-HISTORY_MS&&covered(start-BUCKET_MS))start-=BUCKET_MS;

@@ -8,7 +8,7 @@
  */
 const assert=require('node:assert/strict');
 const root=process.argv[2]||'/tmp/ledger-atlas-check';
-const {inferDeposits,priceAt,decodeTransferLog,formatAmount,makeBlockTimeFn,planChunks,nextPollRange,readInterval,pruneRecords,addressKey,classifyRec,replyVerdict}=require(root+'/live-core.js');
+const {inferDeposits,priceAt,decodeTransferLog,formatAmount,makeBlockTimeFn,narrowPieces,NARROW_MAX_PIECES,planChunks,nextPollRange,readInterval,pruneRecords,addressKey,classifyRec,replyVerdict}=require(root+'/live-core.js');
 const {aggregate}=require(root+'/engine.js');
 const {UNKNOWN,admissible}=require(root+'/model.js');
 const {ERC20_TRANSFER_TOPIC}=require(root+'/evm.js');
@@ -177,6 +177,11 @@ const sweep=(over={})=>[rec({sender:OUTSIDE,receiver:DEP,blockTime:T0,...over.in
  const c=planChunks(1,10,4);
  assert.deepEqual(c,[[1,4],[5,8],[9,10]],'chunks cover the range exactly once with the last clipped');
  assert.equal(planChunks(5,5,25).length,1,'a single-block range is one chunk');
+ // The last-resort split for endpoints that serve only short ranges: the whole range, once, or nothing.
+ assert.deepEqual(narrowPieces(1000,1239,[100,150]),[[1000,1099],[1100,1199],[1200,1239]],'the narrowest endpoint sets the piece');
+ assert.deepEqual(narrowPieces(1,10,[]),[],'no narrow endpoint, no pieces');
+ assert.equal(narrowPieces(1,100*NARROW_MAX_PIECES,[100]).length,NARROW_MAX_PIECES,'the limit itself is allowed');
+ assert.deepEqual(narrowPieces(1,100*NARROW_MAX_PIECES+1,[100]),[],'a read needing more pieces is refused, not cut short');
  assert.equal(planChunks(10,1,25).length,0,'an inverted range plans nothing');
  const wide=planChunks(0,999,100);
  assert.equal(wide[0][0],0);assert.equal(wide[wide.length-1][1],999);

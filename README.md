@@ -42,7 +42,7 @@ small fraction of on-chain volume and says exactly how small.
 - **Windows.** 5M and 1H come from transfers held in memory. 24H and 7D are assembled from completed quarter-hours,
   each sealed into exact accounting: those the visitor's own browser watched, kept in that browser, and those the shared
   history recorder published; for each chain and quarter hour the better-observed one is used, never both. They unlock
-  once 80% of the window has been observed. The browser uploads nothing, and nothing is scaled up. The bars under the
+  once 80% of the window has been observed; a chain below that is left out and named, while more than half remain. The browser uploads nothing, and nothing is scaled up. The bars under the
   map can be read and clicked to replay from that moment; a corridor's panel shows its own bars, so a total made of one
   burst and one made of steady flow no longer look alike.
 - **Who sent to whom.** A corridor is two jurisdictions; the page leads with the counterparties behind it. A corridor

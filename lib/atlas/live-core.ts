@@ -83,6 +83,18 @@ export function planChunks(start:number,end:number,size:number):[number,number][
  return out;
 }
 
+/** Most pieces one refused filtered read may be split into for the narrow endpoints, so a fallback cannot become a flood. */
+export const NARROW_MAX_PIECES=18;
+/**
+ * The pieces in which narrow endpoints (feeds.ts `narrowRange`) can serve a filtered read of [from,to], or [] when the
+ * chain has none or the read would need more than NARROW_MAX_PIECES.
+ */
+export function narrowPieces(from:number,to:number,ranges:readonly number[]):[number,number][]{
+ if(!ranges.length)return [];
+ const pieces=planChunks(from,to,Math.min(...ranges));
+ return pieces.length<=NARROW_MAX_PIECES?pieces:[];
+}
+
 /**
  * The block-time interval a successful read of blocks [from,to] observed, and where it leaves the next read. Reading block n
  * observes the chain over (time(n-1), time(n)], so a read that starts at the block after the previous read claims the time

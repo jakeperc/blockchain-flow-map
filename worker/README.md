@@ -30,7 +30,7 @@ endpoints the page reads (`lib/atlas/feeds.ts`) and seals the same 15-minute spa
 
 | Path | What | Cache |
 |---|---|---|
-| `GET /v1/manifest` | `format`, `dayFormat`, `schema`, `registry`; per chain `liveSince` (spans ending at or before it were backfilled), `backfilledTo` and `backfillDone`; and the day files | 60 s |
+| `GET /v1/manifest` | `format`, `dayFormat`, `schema`, `registry`; per chain `liveSince` (spans ending at or before it were backfilled), `backfilledTo`, `backfillDone` and `recorded24h` (the share, 0 to 1, of the last 24 hours of sealed quarter hours that was observed); and the day files | 60 s |
 | `GET /v1/day/<day>.<hash>.json` | One UTC day of spans in the `bfm-day/1` format | immutable |
 
 Every response carries `Access-Control-Allow-Origin: *`. Anything other than GET, HEAD or OPTIONS is refused.

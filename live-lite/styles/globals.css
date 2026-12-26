@@ -169,3 +169,5 @@ a.method-button{text-decoration:none}
 .pair-row>span>i{position:absolute;left:0;bottom:0;height:2px;background:#7797858c;border-radius:1px}
 .pair-row>b{text-align:right;white-space:nowrap}
 .pair-row>b>small{display:block;font-size:10px;color:#78957e;margin-top:4px}
+/* A long window that leaves out a chain says so beside the figures, collapsed list or not. */
+.omitted-chains,.unmapped-view .overview-title p.omitted-chains{margin:9px 0 0;font-size:12px;line-height:1.45;color:#d6c593}

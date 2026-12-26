@@ -11,10 +11,16 @@
  * build when a chain's evidenced-address filter or its chunk size exceeds the smallest cap among them: otherwise every
  * filtered request to that endpoint fails and the feed degrades to Partial. The other endpoints serve only small calls
  * (headers and the unfiltered sample).
+ *
+ * `narrowRange` marks a small-call endpoint that also answers the filtered query, but only over that many blocks. It is
+ * the last resort: when every largeBody endpoint has failed, the same blocks are read from these in pieces (live-core.ts
+ * narrowPieces). Added 2026-12-26, after one provider closing its Arbitrum gateway left the recorder with a single
+ * endpoint that rate-limited it, and the chain went unrecorded for days. Prefer endpoints run by different operators:
+ * two addresses of one provider fail together.
  */
 import type {Chain} from './model';
 
-export interface Endpoint {url:string;largeBody:boolean;maxTopics?:number;maxRange?:number}
+export interface Endpoint {url:string;largeBody:boolean;maxTopics?:number;maxRange?:number;narrowRange?:number}
 export interface FeedConfig{
  endpoints:Endpoint[];chainId:number;
  /** Nominal block interval, for interpolated timestamps and for sizing one hour in blocks. */
@@ -30,8 +36,8 @@ export interface FeedConfig{
  /** Unfiltered blocks per denominator sample. Sized to a few hundred logs on each chain. */
  sampleBlocks:number;
 }
-/** Date the maxTopics and maxRange figures below were last measured (Base and Avalanche on 2026-10-21, Tron on 2026-10-06, Polygon and Optimism on 2026-10-01). */
-export const ENDPOINTS_MEASURED='2026-10-21';
+/** Date the maxTopics and maxRange figures below were last measured (Base and Avalanche on 2026-10-21, Tron on 2026-10-06, Polygon and Optimism on 2026-10-01; every endpoint added or demoted on 2026-12-26 on that day, docs/measurements/2026-12-26/). */
+export const ENDPOINTS_MEASURED='2026-12-26';
 /**
  * Endpoints, all keyless and browser-callable (CORS confirmed 2026-09-21). One hour is 300 Ethereum blocks, 1,800 Base
  * blocks or 14,400 Arbitrum blocks. Measured 2026-09-21 in the live request shape, three tries per size:
@@ -47,7 +53,7 @@ export const ENDPOINTS_MEASURED='2026-10-21';
  */
 export const FEEDS:Partial<Record<Chain,FeedConfig>>={
  Ethereum:{
-  endpoints:[{url:'https://eth.drpc.org',largeBody:true,maxTopics:1000,maxRange:100},{url:'https://rpc.mevblocker.io',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://1rpc.io/eth',largeBody:false},{url:'https://eth-pokt.nodies.app',largeBody:false}],
+  endpoints:[{url:'https://eth.drpc.org',largeBody:true,maxTopics:1000,maxRange:100},{url:'https://ethereum-rpc.publicnode.com',largeBody:true,maxTopics:1000,maxRange:100},{url:'https://rpc.mevblocker.io',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://eth.api.pocket.network',largeBody:true,maxTopics:1000,maxRange:100},{url:'https://1rpc.io/eth',largeBody:false},{url:'https://eth-pokt.nodies.app',largeBody:false}],
   chainId:1,slotMs:12000,blocks:300,chunk:50,liveRange:6,catchupRange:50,pauseMs:0,sampleBlocks:2
  },
  Base:{
@@ -63,11 +69,16 @@ export const FEEDS:Partial<Record<Chain,FeedConfig>>={
   // minutes, and a six-minute stall forced a full re-read. One hour is now 18,000 blocks, 18 chunks of 1,000: each of
   // the three filter endpoints served those 36 requests back to back with no refusal and the same 377 logs. liveRange
   // (about a minute) and sampleBlocks (4 s of chain, as before) are rescaled with the slot.
-  endpoints:[{url:'https://base-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://base.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:1000},{url:'https://rpc.sentio.xyz/base',largeBody:true,maxTopics:4800,maxRange:1000},{url:'https://mainnet.base.org',largeBody:false},{url:'https://1rpc.io/base',largeBody:false}],
+  // Re-measured 2026-12-26: Sentio now refuses more than 100 blocks ("public eth_getLogs is limited to 100 blocks"), so it
+  // is a narrow fallback; blockpi and Pocket Network returned the same logs over 1,000 blocks and join the filter.
+  endpoints:[{url:'https://base-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://base.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:1000},{url:'https://base.public.blockpi.network/v1/rpc/public',largeBody:true,maxTopics:1000,maxRange:1000},{url:'https://base.api.pocket.network',largeBody:true,maxTopics:1000,maxRange:1000},{url:'https://rpc.sentio.xyz/base',largeBody:false,narrowRange:100},{url:'https://base.drpc.org',largeBody:false,narrowRange:100},{url:'https://mainnet.base.org',largeBody:false},{url:'https://1rpc.io/base',largeBody:false}],
   chainId:8453,slotMs:200,blocks:18000,chunk:1000,liveRange:300,catchupRange:1000,pauseMs:0,sampleBlocks:20
  },
  Arbitrum:{
-  endpoints:[{url:'https://arbitrum.gateway.tenderly.co',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://arb1.arbitrum.io/rpc',largeBody:true,maxTopics:997,maxRange:5000},{url:'https://arbitrum.drpc.org',largeBody:false},{url:'https://1rpc.io/arb',largeBody:false}],
+  // Re-measured 2026-12-26: arbitrum.gateway.tenderly.co answers every call with HTTP 429 -32005 "Public access is
+  // temporarily limited, use an access key" and is no longer listed. arb1 answers a home connection but returns HTTP 429
+  // to the recorder on Cloudflare. Pocket Network returned the same logs as arb1; drpc and Sentio serve 100 blocks.
+  endpoints:[{url:'https://arb1.arbitrum.io/rpc',largeBody:true,maxTopics:997,maxRange:5000},{url:'https://arb-one.api.pocket.network',largeBody:true,maxTopics:997,maxRange:5000},{url:'https://arbitrum.drpc.org',largeBody:false,narrowRange:100},{url:'https://rpc.sentio.xyz/arbitrum-one',largeBody:false,narrowRange:100},{url:'https://1rpc.io/arb',largeBody:false}],
   chainId:42161,slotMs:250,blocks:14400,chunk:1200,liveRange:200,catchupRange:1200,pauseMs:350,sampleBlocks:40
  },
  /**
@@ -89,7 +100,7 @@ export const FEEDS:Partial<Record<Chain,FeedConfig>>={
   // blocks read about 48 minutes. One hour is now 3,600 blocks at a nominal 1.0 s, two chunks of 1,800 (within both
   // filter endpoints' 5,000). Real header times are interpolated anyway; the slot only sizes the hour, extrapolates a
   // missing header and times the unfiltered sample.
-  endpoints:[{url:'https://avalanche-c-chain-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://avalanche.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://api.avax.network/ext/bc/C/rpc',largeBody:false},{url:'https://avalanche.drpc.org',largeBody:false}],
+  endpoints:[{url:'https://avalanche-c-chain-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://avalanche.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://avax.api.pocket.network',largeBody:true,maxTopics:1000,maxRange:1800},{url:'https://api.avax.network/ext/bc/C/rpc',largeBody:false,narrowRange:100},{url:'https://avalanche.drpc.org',largeBody:false,narrowRange:100},{url:'https://rpc.sentio.xyz/avalanche',largeBody:false,narrowRange:100}],
   chainId:43114,slotMs:1000,blocks:3600,chunk:1800,liveRange:40,catchupRange:1800,pauseMs:0,sampleBlocks:60
  },
  /**
@@ -103,7 +114,7 @@ export const FEEDS:Partial<Record<Chain,FeedConfig>>={
   */
  Polygon:{
   // polygon-rpc.com answers HTTP 401 "API key disabled, tenant disabled" and is deliberately not listed.
-  endpoints:[{url:'https://polygon.gateway.tenderly.co',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://polygon-bor-rpc.publicnode.com',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://rpc.sentio.xyz/matic',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://polygon.drpc.org',largeBody:false}],
+  endpoints:[{url:'https://polygon.gateway.tenderly.co',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://polygon-bor-rpc.publicnode.com',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://poly.api.pocket.network',largeBody:true,maxTopics:1000,maxRange:1200},{url:'https://polygon.drpc.org',largeBody:false,narrowRange:100},{url:'https://rpc.sentio.xyz/matic',largeBody:false,narrowRange:100}],
   chainId:137,slotMs:1500,blocks:2400,chunk:1200,liveRange:40,catchupRange:1200,pauseMs:0,sampleBlocks:10
  },
  /**
@@ -112,8 +123,8 @@ export const FEEDS:Partial<Record<Chain,FeedConfig>>={
   * mostly Coinbase). USDC only: Tether publishes no USDT contract for OP Mainnet. 1,800 blocks is one hour.
   */
  Optimism:{
-  // optimism.drpc.org refuses filtered ranges on its free plan, so it serves only the small calls.
-  endpoints:[{url:'https://optimism.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://optimism-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://mainnet.optimism.io',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://optimism.drpc.org',largeBody:false}],
+  // optimism.drpc.org serves the filter over 100 blocks only (re-measured 2026-12-26), so it is a narrow fallback, as is Sentio.
+  endpoints:[{url:'https://optimism.gateway.tenderly.co',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://optimism-rpc.publicnode.com',largeBody:true,maxTopics:4800,maxRange:5000},{url:'https://mainnet.optimism.io',largeBody:true,maxTopics:1000,maxRange:5000},{url:'https://optimism.public.blockpi.network/v1/rpc/public',largeBody:true,maxTopics:1000,maxRange:1500},{url:'https://op.api.pocket.network',largeBody:true,maxTopics:1000,maxRange:1500},{url:'https://optimism.drpc.org',largeBody:false,narrowRange:100},{url:'https://rpc.sentio.xyz/optimism',largeBody:false,narrowRange:100}],
   chainId:10,slotMs:2000,blocks:1800,chunk:1500,liveRange:30,catchupRange:1500,pauseMs:0,sampleBlocks:10
  },
  /**
@@ -129,7 +140,7 @@ export const FEEDS:Partial<Record<Chain,FeedConfig>>={
   * from api.trongrid.io, which does not compress), so it comes first and TronGrid is the fallback.
   */
  Tron:{
-  endpoints:[{url:'https://tron-evm-rpc.publicnode.com',largeBody:true,maxTopics:1000,maxRange:1200},{url:'https://api.trongrid.io/jsonrpc',largeBody:true,maxTopics:1000,maxRange:1200},{url:'https://tron-rpc.publicnode.com/jsonrpc',largeBody:false}],
+  endpoints:[{url:'https://tron-evm-rpc.publicnode.com',largeBody:true,maxTopics:1000,maxRange:1200},{url:'https://api.trongrid.io/jsonrpc',largeBody:true,maxTopics:1000,maxRange:1200},{url:'https://tron.api.pocket.network',largeBody:true,maxTopics:700,maxRange:600},{url:'https://tron-rpc.publicnode.com/jsonrpc',largeBody:false}],
   chainId:728126428,slotMs:3000,blocks:1200,chunk:600,liveRange:20,catchupRange:600,pauseMs:250,sampleBlocks:6
  }
 };
