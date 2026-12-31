@@ -352,27 +352,11 @@ html.lm-paused .lm-flow-line::after {
 .lm-story[data-group='seizure'] {
   --g: #3987e5;
 }
-.lm-story::before {
-  content: '';
-  position: absolute;
-  left: -1px;
-  top: 20px;
-  bottom: 20px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--g);
-  box-shadow: 0 0 14px var(--g);
-  opacity: 0;
-  transition: opacity 0.35s;
-}
 .lm-story.is-active,
 .lm-story:target {
+  background: color-mix(in srgb, var(--g) 10%, #141f24);
   border-color: #ffffff1f;
   box-shadow: 0 14px 54px #030c0c70;
-}
-.lm-story.is-active::before,
-.lm-story:target::before {
-  opacity: 1;
 }
 .lm-story[hidden] {
   display: none;
@@ -614,8 +598,6 @@ dl.lm-figures {
   font-size: 12px;
   line-height: 1.55;
   color: #8b9b98;
-  border-left: 2px solid #ffffff14;
-  padding: 2px 0 2px 10px;
   margin: 14px 0 8px;
 }
 .lm-status b {
@@ -987,8 +969,9 @@ dl.lm-facts {
   line-height: 1.6;
   color: #a9bdb4;
   margin: 14px 0 0;
-  border-left: 2px solid #d7bc8366;
-  padding-left: 10px;
+  background: #d7bc831a;
+  border-radius: 6px;
+  padding: 8px 10px;
 }
 .lm-finding b {
   font-weight: 500;
